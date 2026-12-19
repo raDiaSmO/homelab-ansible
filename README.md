@@ -102,6 +102,15 @@ ansible-playbook playbooks/ubuntu-baseline.yml --skip-tags desktop
 ansible-playbook playbooks/ubuntu-baseline.yml -e virtualbox_codename=noble
 ```
 
+VirtualBox refuses to upgrade while it runs, and it always runs on the host of the `homelab`
+VM, so `ubuntu-baseline.yml` holds it there instead of failing. Upgrade it by hand on that host,
+with every VM off. For the next series, install it the same way (`sudo apt install
+virtualbox-7.3`) before bumping `virtualbox_package`.
+
+```bash
+sudo apt-mark unhold virtualbox-7.2 && sudo apt upgrade
+```
+
 `beats_version` in `install-beats.yml` must match your Elastic stack.
 
 APT signing keys are pinned by checksum, like the AppImages. When a vendor rotates its key,

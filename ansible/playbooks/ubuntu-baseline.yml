@@ -24,6 +24,9 @@
     # Oracle can lag a new Ubuntu release by months: `-e virtualbox_codename=noble` until then.
     virtualbox_codename: '{{ ansible_facts["distribution_release"] }}'
 
+    # Here rather than in the list below: the VirtualBox hold task names it too.
+    virtualbox_package: virtualbox-7.2
+
     # deb822, since apt_repository is removed in ansible-core 2.25. `name` is the file under
     # /etc/apt/sources.list.d: renaming a repo strands its old file.
     apt_repositories:
@@ -52,7 +55,7 @@
       - gparted
       - vim
       - code
-      - virtualbox-7.2
+      - '{{ virtualbox_package }}'
       - libreoffice-writer
       - usb-creator-gtk
       - openssh-server
@@ -139,6 +142,22 @@
       loop_control:
         label: '{{ item.name }}'
 
+    # VirtualBox refuses to upgrade while it runs, which it does whenever this playbook's own VM
+    # is one of its guests. Held for such a run, so that the upgrade below skips it instead of
+    # failing, and released on a run where it is stopped. README.md has the manual upgrade.
+    - name: Checking whether VirtualBox is running
+      ansible.builtin.command: pgrep -x VBoxSVC
+      register: virtualbox_running
+      changed_when: false
+      failed_when: virtualbox_running.rc > 1
+      check_mode: false  # read-only, and the next task needs its result
+
+    - name: Holding VirtualBox while it runs
+      become: true
+      ansible.builtin.dpkg_selections:
+        name: '{{ virtualbox_package }}'
+        selection: "{{ 'hold' if virtualbox_running.rc == 0 else 'install' }}"
+
     - name: Updating and upgrading APT packages
       become: true
       ansible.builtin.apt:
@@ -168,14 +187,6 @@
         cmd: 'snap install {{ item }}'
         creates: '/snap/bin/{{ item }}'
       loop: '{{ snaps }}'
-
-    # The AppImage the snap replaces. /usr/local/bin comes before /snap/bin in PATH, so a copy
-    # left there would keep starting the old version. Drop this task once every host has run it.
-    - name: Removing the Bitwarden AppImage
-      become: true
-      ansible.builtin.file:
-        path: /usr/local/bin/bitwarden
-        state: absent
 
     - name: Removing specific APT packages
       become: true
