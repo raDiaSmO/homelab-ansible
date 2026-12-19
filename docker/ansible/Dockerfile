@@ -28,6 +28,11 @@ RUN apt-get update \
     && useradd -m -u "${UID}" -g "${GID}" -s /bin/bash ansible
 
 USER ansible
+
+# ~/.ssh made here, owned by ansible. Otherwise Docker creates it as root to hold the two files
+# compose mounts into it, and ssh-agent (OpenSSH 10.1+) cannot create its sockets in ~/.ssh/agent.
+RUN mkdir -m 0700 /home/ansible/.ssh
+
 WORKDIR /home/ansible/ansible
 
 CMD ["sleep", "infinity"]
