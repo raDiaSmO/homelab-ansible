@@ -1,0 +1,107 @@
+---
+- name: Installing linux beats agents
+  hosts: beats
+  become: true
+  vars:
+    # Where compose mounts the homelab-base-configs repo inside the container.
+    config_dir: /home/ansible/config
+
+    # Must match the stack: Elastic does not support agents newer than the cluster they
+    # report to. It picks the repository series, and the packages are pinned and held at it.
+    beats_version: '8.18.0'
+
+    # Pinned, as in ubuntu-baseline.yml: a key that changes fails the task.
+    elastic_keyring: /etc/apt/keyrings/elastic.asc
+    elastic_key_checksum: 'sha256:db52809c5f6b27f9c2bed45cb43e398c659275f3d35305653c6750a0db90f5eb'
+
+    beats:
+      - filebeat
+      - metricbeat
+      - packetbeat
+      - auditbeat
+
+  tasks:
+    # A private repository is not a vault: these files carry the Elasticsearch credentials, so
+    # they stay encrypted with ansible-vault (README.md), and one left in plaintext stops the run.
+    - name: Checking that the beats config files are vault-encrypted
+      ansible.builtin.assert:
+        that: >-
+          lookup('ansible.builtin.pipe', 'head -c 14 ' ~ (config_dir ~ '/' ~ item ~ '.yml')
+          | quote) == '$ANSIBLE_VAULT'
+        fail_msg: '{{ item }}.yml is in plaintext: encrypt it with ansible-vault (README.md).'
+        quiet: true
+      loop: '{{ beats }}'
+      run_once: true
+
+    - name: Downloading the Elastic APT signing key
+      ansible.builtin.get_url:
+        url: https://artifacts.elastic.co/GPG-KEY-elasticsearch
+        dest: '{{ elastic_keyring }}'
+        checksum: '{{ elastic_key_checksum }}'
+        owner: root
+        group: root
+        mode: '0644'
+
+    # The repository rather than a .deb URL: apt checks its signature, dpkg would not. `name`
+    # carries no version, so a move to 9.x rewrites the file instead of stranding the old one.
+    - name: Adding the Elastic APT repository
+      ansible.builtin.deb822_repository:
+        name: elastic
+        types: deb
+        uris: "https://artifacts.elastic.co/packages/{{ beats_version | split('.') | first }}.x/apt"
+        suites: stable
+        components: main
+        signed_by: '{{ elastic_keyring }}'
+        architectures: amd64
+        state: present
+
+    # Unhold first, or the previous run's hold wins and bumping beats_version does nothing.
+    - name: Releasing the previous version hold
+      ansible.builtin.dpkg_selections:
+        name: '{{ item }}'
+        selection: install
+      loop: '{{ beats }}'
+
+    # filebeat=8.18.0 and so on. allow_downgrade, so that lowering beats_version to follow the
+    # stack works.
+    - name: Installing beats packages
+      ansible.builtin.apt:
+        pkg: "{{ beats | map('regex_replace', '$', '=' ~ beats_version) | list }}"
+        state: present
+        update_cache: true
+        allow_downgrade: true
+
+    # Otherwise the `apt upgrade` in ubuntu-baseline.yml moves them past the stack version.
+    - name: Holding beats at the pinned version
+      ansible.builtin.dpkg_selections:
+        name: '{{ item }}'
+        selection: hold
+      loop: '{{ beats }}'
+
+    # 0600: these carry the Elasticsearch credentials. copy decrypts the vaulted files with the
+    # --ask-vault-pass password, and diff stays off so that --diff never prints them.
+    - name: Copying beats config files
+      ansible.builtin.copy:
+        src: '{{ config_dir }}/{{ item }}.yml'
+        dest: '/etc/{{ item }}/{{ item }}.yml'
+        owner: root
+        group: root
+        mode: '0600'
+      diff: false
+      loop: '{{ beats }}'
+      notify: Restarting beats services
+
+    - name: Starting and enabling beats services
+      ansible.builtin.service:
+        name: '{{ item }}'
+        enabled: true
+        state: started
+      loop: '{{ beats }}'
+
+  handlers:
+    # All four: on a handful of hosts, simpler than a notify name per beat.
+    - name: Restarting beats services
+      ansible.builtin.service:
+        name: '{{ item }}'
+        state: restarted
+      loop: '{{ beats }}'

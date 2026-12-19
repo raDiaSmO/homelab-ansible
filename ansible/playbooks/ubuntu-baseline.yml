@@ -1,0 +1,277 @@
+---
+- name: Applying the baseline configuration
+  hosts: baseline
+
+  vars:
+    # Pinned like the AppImages: a key that changes fails the task instead of being trusted.
+    # On a rotation, check the new key's fingerprint (gpg --show-keys), then update the URL and
+    # checksum. Spotify's key expires 2027-02-14; its successor comes under a new name. All
+    # four are ASCII-armored, which apt reads as .asc with no dearmor step.
+    apt_keyrings:
+      - url: 'https://download.sublimetext.com/sublimehq-pub.gpg'
+        dest: /etc/apt/keyrings/sublime-text.asc
+        checksum: 'sha256:5ad4afdaa74d78ba1a322cde4ed2c73d016d189492995a284a607816db5cacbe'
+      - url: 'https://download.spotify.com/debian/pubkey_5384CE82BA52C83A.asc'
+        dest: /etc/apt/keyrings/spotify.asc
+        checksum: 'sha256:5fcf07069e1ab0c8e823dbdf6fa16d7bdbe0bc4f224af8a42a2d3ec02f092773'
+      - url: 'https://packages.microsoft.com/keys/microsoft.asc'
+        dest: /etc/apt/keyrings/code.asc
+        checksum: 'sha256:2fa9c05d591a1582a9aba276272478c262e95ad00acf60eaee1644d93941e3c6'
+      - url: 'https://www.virtualbox.org/download/oracle_vbox_2016.asc'
+        dest: /etc/apt/keyrings/oracle-virtualbox.asc
+        checksum: 'sha256:49e6801d45f6536232c11be6cdb43fa8e0198538d29d1075a7e10165e1fbafe2'
+
+    # Oracle can lag a new Ubuntu release by months: `-e virtualbox_codename=noble` until then.
+    virtualbox_codename: '{{ ansible_facts["distribution_release"] }}'
+
+    # deb822, since apt_repository is removed in ansible-core 2.25. `name` is the file under
+    # /etc/apt/sources.list.d: renaming a repo strands its old file.
+    apt_repositories:
+      - name: sublime-text  # a flat repository: trailing slash on the suite, no components
+        uris: 'https://download.sublimetext.com/'
+        suites: 'apt/stable/'
+        signed_by: /etc/apt/keyrings/sublime-text.asc
+      - name: spotify
+        uris: 'https://repository.spotify.com'
+        suites: stable
+        components: non-free
+        signed_by: /etc/apt/keyrings/spotify.asc
+      - name: code
+        uris: 'https://packages.microsoft.com/repos/code'
+        suites: stable
+        components: main
+        signed_by: /etc/apt/keyrings/code.asc
+      - name: oracle-virtualbox
+        uris: 'https://download.virtualbox.org/virtualbox/debian'
+        suites: '{{ virtualbox_codename }}'
+        components: contrib
+        signed_by: /etc/apt/keyrings/oracle-virtualbox.asc
+
+    packages_to_install:
+      - git
+      - gparted
+      - vim
+      - code
+      - virtualbox-7.2
+      - libreoffice-writer
+      - usb-creator-gtk
+      - openssh-server
+      - net-tools
+      - sublime-text
+      - libimage-exiftool-perl
+      - libfuse2
+      - spotify-client
+
+    # No repository signature on an AppImage: the checksum pins it, and editing the URL and
+    # checksum together upgrades it. Recompute with sha256sum when bumping.
+    app_images:
+      - url: 'https://github.com/obsidianmd/obsidian-releases/releases/download/v1.12.4/Obsidian-1.12.4.AppImage'
+        dest: /usr/local/bin/obsidian
+        checksum: 'sha256:0e9d2e5a56f32d92ee4f809574f94ea4f789c9c0fd742d4c19a4fe744e232718'
+
+    # Snaps update themselves: the password manager gets its fixes without a bump here.
+    snaps:
+      - bitwarden
+
+    unwanted_packages:
+      - google-chrome-stable
+      - gedit
+      - nano
+      - gnome-text-editor
+      - libreoffice-math
+      - ubuntu-report
+      - apport
+      - whoopsie
+
+    # set -e: a setting that fails stops the task instead of being masked by the next ones.
+    gsettings_commands: |
+      set -e
+
+      # Appearance and input
+      gsettings set org.gnome.shell.extensions.ding show-home false
+      gsettings set org.gnome.shell.extensions.ding show-trash false
+      gsettings set org.gnome.shell.extensions.dash-to-dock show-mounts false
+      gsettings set org.gnome.shell.extensions.dash-to-dock show-trash false
+      gsettings set org.gnome.desktop.interface color-scheme prefer-dark
+      gsettings set org.gnome.settings-daemon.plugins.color night-light-enabled true
+      gsettings set org.gnome.settings-daemon.plugins.color night-light-schedule-from 6
+      gsettings set org.gnome.settings-daemon.plugins.color night-light-schedule-to 3
+      gsettings set org.gnome.settings-daemon.plugins.color night-light-temperature 4000
+      gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'ca')]"
+
+      # Session locking and privacy
+      gsettings set org.gnome.desktop.screensaver lock-enabled true
+      gsettings set org.gnome.desktop.screensaver lock-delay 0
+      gsettings set org.gnome.desktop.session idle-delay 300
+      gsettings set org.gnome.system.location enabled false
+      gsettings set org.gnome.desktop.privacy remember-recent-files false
+      gsettings set org.gnome.desktop.privacy remember-app-usage false
+      gsettings set org.gnome.desktop.privacy report-technical-problems false
+      gsettings set org.gnome.desktop.privacy send-software-usage-stats false
+
+  tasks:
+    # get_url, not wget | gpg: neither is guaranteed on a minimal install.
+    - name: Downloading APT GPG keys
+      become: true
+      ansible.builtin.get_url:
+        url: '{{ item.url }}'
+        dest: '{{ item.dest }}'
+        checksum: '{{ item.checksum }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop: '{{ apt_keyrings }}'
+      loop_control:
+        label: '{{ item.dest }}'
+
+    - name: Adding APT repositories
+      become: true
+      ansible.builtin.deb822_repository:
+        name: '{{ item.name }}'
+        types: deb
+        uris: '{{ item.uris }}'
+        suites: '{{ item.suites }}'
+        components: '{{ item.components | default(omit) }}'
+        signed_by: '{{ item.signed_by }}'
+        architectures: amd64
+        state: present
+      loop: '{{ apt_repositories }}'
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Updating and upgrading APT packages
+      become: true
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: 'yes'
+
+    - name: Installing specific APT packages
+      become: true
+      ansible.builtin.apt:
+        pkg: '{{ packages_to_install }}'
+        state: present
+
+    - name: Installing specific AppImages
+      become: true
+      ansible.builtin.get_url:
+        url: '{{ item.url }}'
+        dest: '{{ item.dest }}'
+        checksum: '{{ item.checksum }}'
+        owner: root
+        group: root
+        mode: '0755'
+      loop: '{{ app_images }}'
+
+    - name: Installing snaps
+      become: true
+      ansible.builtin.command:
+        cmd: 'snap install {{ item }}'
+        creates: '/snap/bin/{{ item }}'
+      loop: '{{ snaps }}'
+
+    # The AppImage the snap replaces. /usr/local/bin comes before /snap/bin in PATH, so a copy
+    # left there would keep starting the old version. Drop this task once every host has run it.
+    - name: Removing the Bitwarden AppImage
+      become: true
+      ansible.builtin.file:
+        path: /usr/local/bin/bitwarden
+        state: absent
+
+    - name: Removing specific APT packages
+      become: true
+      ansible.builtin.apt:
+        pkg: '{{ unwanted_packages }}'
+        state: absent
+        purge: true
+
+    # After the purge, so that what it orphans goes in the same run.
+    - name: Removing orphaned APT dependencies and cached packages
+      become: true
+      ansible.builtin.apt:
+        autoremove: true
+        autoclean: true
+
+    - name: Checking for the connecting user's D-Bus session bus
+      ansible.builtin.stat:
+        path: '/run/user/{{ ansible_facts["user_uid"] }}/bus'
+      register: session_bus
+      tags: desktop
+
+    - name: Asserting the connecting user has a graphical session
+      ansible.builtin.assert:
+        that: session_bus.stat.exists
+        fail_msg: >-
+          No session bus at /run/user/{{ ansible_facts["user_uid"] }}/bus for user
+          {{ ansible_facts["user_id"] }}. The gsettings tasks apply to the account this
+          playbook logs in as, so that account must be logged into GNOME on this
+          host. Either log it in, or skip these tasks with --skip-tags desktop.
+        success_msg: 'Session bus present for {{ ansible_facts["user_id"] }}.'
+      tags: desktop
+
+    # gsettings does not report changes. community.general.dconf would, but needs that
+    # collection in the image.
+    - name: Applying GNOME settings
+      environment:
+        DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/{{ ansible_facts["user_uid"] }}/bus'
+      ansible.builtin.shell: '{{ gsettings_commands }}'
+      changed_when: false
+      tags: desktop
+
+    # Overrides the same-named file Ubuntu ships in /usr/lib/NetworkManager.
+    - name: Disabling connectivity checking
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/conf.d/20-connectivity-ubuntu.conf
+        content: |
+          [connectivity]
+          enabled=false
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Reloading network manager service
+
+    - name: Ensuring the journald drop-in directory exists
+      become: true
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Limiting journal log file size
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/systemd/journald.conf.d/00-size.conf
+        content: |
+          [Journal]
+          SystemMaxUse=500M
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restarting journald service
+
+    # A host without a bluetooth adapter has no such unit, which is fine.
+    - name: Disabling bluetooth
+      become: true
+      ansible.builtin.service:
+        name: bluetooth
+        state: stopped
+        enabled: false
+      register: bluetooth_disable
+      failed_when: >-
+        bluetooth_disable is failed
+        and 'could not find' not in (bluetooth_disable.msg | default('') | lower)
+
+  handlers:
+    - name: Reloading network manager service
+      become: true
+      ansible.builtin.service:
+        name: NetworkManager
+        state: reloaded
+
+    - name: Restarting journald service
+      become: true
+      ansible.builtin.service:
+        name: systemd-journald
+        state: restarted

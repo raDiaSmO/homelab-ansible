@@ -1,0 +1,26 @@
+services:
+  ansible:
+    build:
+      context: .  # the image copies nothing in
+      args:
+        UID: "1001"
+        GID: "1001"
+    image: homelab-ansible:local
+    container_name: ansible
+    hostname: ansible
+    init: true
+    restart: unless-stopped
+    # Ansible drives everything over SSH and needs no Linux capabilities.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - ../../ansible:/home/ansible/ansible:ro
+      # The private homelab-base-configs repo, cloned beside this one. A missing source is not
+      # an error: Docker creates an empty directory and playbooks fail later on the inventory.
+      - ../../../homelab-base-configs/ansible:/home/ansible/config:ro
+      # These two files rather than all of ~/.ssh. They must exist first, or Docker creates
+      # directories in their place: create-ansible-user.sh makes them.
+      - ~/.ssh/id_ed25519:/home/ansible/.ssh/id_ed25519:ro
+      - ~/.ssh/known_hosts:/home/ansible/.ssh/known_hosts:ro
